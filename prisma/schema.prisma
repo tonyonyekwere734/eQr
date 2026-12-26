@@ -1,0 +1,688 @@
+// Event platform schema (PostgreSQL + Prisma)
+// Any event type. Tours are one optional format, not the core model.
+// Money is stored as integer minor units (kobo for NGN) with an explicit currency.
+// Every tenant-owned table carries organizationId. Always filter by it.
+// CHECK constraints cannot be written in Prisma: see prisma/manual/integrity_checks.sql
+
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ---------- Identity, tenancy and staff ----------
+
+model Organization {
+  id        String   @id @default(cuid())
+  name      String
+  createdAt DateTime @default(now())
+
+  // Future platform commission settings. Zero today: organizers absorb Paystack fees.
+  feeModel          FeeModel @default(PER_TICKET)
+  perTicketFeeMinor Int      @default(0)
+  flatFeeMinor      Int      @default(0)
+  feePaidBy         FeePayer @default(ORGANIZER)
+
+  members   Member[]
+  invitations Invitation[]
+  departments Department[]
+  sessions  Session[]
+  series    Series[]
+  events    Event[]
+  attendees Attendee[]
+  auditLogs AuditLog[]
+  ticketCategories TicketCategory[]
+}
+
+model User {
+  id                String        @id @default(cuid())
+  // Email and/or phone, at least one (enforced by prisma/manual/phase1_identity.sql). Phone is stored as +234...
+  email             String?       @unique
+  phone             String?       @unique
+  passwordHash      String
+  passwordChangedAt DateTime?
+  name              String
+  createdAt         DateTime      @default(now())
+  memberships       Member[]
+  sessions          Session[]
+  devices           KnownDevice[]
+}
+
+// A browser or phone this person has signed in from. A login from an unknown device sends an email alert.
+model KnownDevice {
+  id          String   @id @default(cuid())
+  userId      String
+  deviceHash  String
+  label       String?
+  firstSeenAt DateTime @default(now())
+  lastSeenAt  DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, deviceHash])
+}
+
+// Server-side sessions: the cookie holds a random token, the database holds only its hash.
+// A session can be revoked at any time, and remembers which organization is active.
+model Session {
+  id                   String    @id @default(cuid())
+  userId               String
+  tokenHash            String    @unique
+  activeOrganizationId String?
+  createdAt            DateTime  @default(now())
+  lastSeenAt           DateTime  @default(now())
+  expiresAt            DateTime
+  revokedAt            DateTime?
+  userAgent            String?
+  deviceHash           String?
+
+  user               User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  activeOrganization Organization? @relation(fields: [activeOrganizationId], references: [id], onDelete: SetNull)
+
+  @@index([userId])
+  @@index([expiresAt])
+}
+
+// A user can belong to several organizations, with a role and a lifecycle status.
+model Member {
+  id             String           @id @default(cuid())
+  organizationId String
+  userId         String
+  role           MemberRole
+  // The organization's first creator. Only one per organization (enforced in SQL); must be an OWNER.
+  isPrimary      Boolean          @default(false)
+  departmentId   String? // optional label for grouping; it never grants permissions
+  status         MembershipStatus @default(ACTIVE)
+  createdAt      DateTime         @default(now())
+
+  organization    Organization       @relation(fields: [organizationId], references: [id])
+  user            User               @relation(fields: [userId], references: [id])
+  scans           Scan[]
+  permissions     MemberPermission[]
+  invitationsSent Invitation[]       @relation("InvitationsSent")
+  department      Department?        @relation(fields: [departmentId], references: [id], onDelete: SetNull)
+
+  @@unique([organizationId, userId])
+  @@index([userId])
+}
+
+// An optional way to group people in an organization ("Gate team", "Finance"). A department grants no permissions.
+model Department {
+  id             String   @id @default(cuid())
+  organizationId String
+  name           String
+  createdAt      DateTime @default(now())
+
+  organization Organization @relation(fields: [organizationId], references: [id])
+  members      Member[]
+
+  @@unique([organizationId, name])
+}
+
+// Extra permissions for one member, on top of what their role gives. eventId limits a permission to one event.
+model MemberPermission {
+  id         String  @id @default(cuid())
+  memberId   String
+  permission String
+  eventId    String?
+  scopeKey   String  @default("org") // "org" or the event id; keeps the unique rule below working with an empty eventId
+
+  member Member @relation(fields: [memberId], references: [id], onDelete: Cascade)
+
+  @@unique([memberId, permission, scopeKey])
+}
+
+enum InvitationStatus {
+  PENDING
+  ACCEPTED
+  REVOKED
+  EXPIRED
+}
+
+// An invitation to join an organization, by email or by a shareable link. The link token is never stored, only its hash.
+model Invitation {
+  id             String           @id @default(cuid())
+  organizationId String
+  invitedById    String // the Member who sent it
+  role           MemberRole
+  permissions    Json             @default("[]") // [{ permission, eventId? }]
+  email          String? // when set, only an account with this email can accept
+  tokenHash      String           @unique
+  status         InvitationStatus @default(PENDING)
+  expiresAt      DateTime
+  createdAt      DateTime         @default(now())
+  acceptedAt     DateTime?
+  acceptedById   String?
+  revokedAt      DateTime?
+
+  organization Organization @relation(fields: [organizationId], references: [id])
+  invitedBy    Member       @relation("InvitationsSent", fields: [invitedById], references: [id])
+
+  @@index([organizationId, status])
+}
+
+// ---------- Series and events ----------
+
+// Optional grouping of related events. A plain event needs no series.
+model Series {
+  id             String     @id @default(cuid())
+  organizationId String
+  kind           SeriesKind
+  name           String
+  description    String?
+  createdAt      DateTime   @default(now())
+
+  organization Organization @relation(fields: [organizationId], references: [id])
+  events       Event[]
+
+  @@index([organizationId])
+}
+
+// Event types the organizer chooses from. A table, not an enum, so new types need no migration.
+model EventCategory {
+  id     String  @id @default(cuid())
+  slug   String  @unique
+  name   String
+  active Boolean @default(true)
+  events Event[]
+}
+
+model Event {
+  id               String           @id @default(cuid())
+  organizationId   String
+  seriesId         String? // null = standalone event
+  categoryId       String
+  name             String
+  slug             String           @unique // used in public URLs, so unique across the platform
+  city             String
+  venue            String
+  startsAt         DateTime
+  doorsAt          DateTime?
+  timezone         String           @default("Africa/Lagos")
+  currency         String           @default("NGN")
+  capacity         Int
+  description      String?
+  status           EventStatus      @default(DRAFT)
+  publishedAt      DateTime? // set when first published; a never-published draft can be deleted
+  maxTicketsPerOrder Int? // organizer limit for one order; empty = no organizer-defined limit
+  registrationMode RegistrationMode @default(OPEN)
+  coverImageUrl    String?
+
+  // Optional per-event override of the organization's future commission settings
+  feeModel          FeeModel?
+  perTicketFeeMinor Int?
+  flatFeeMinor      Int?
+  feePaidBy         FeePayer?
+
+  createdAt DateTime @default(now())
+
+  organization Organization  @relation(fields: [organizationId], references: [id])
+  series       Series?       @relation(fields: [seriesId], references: [id])
+  category     EventCategory @relation(fields: [categoryId], references: [id])
+
+  ticketTypes   TicketType[]
+  inviteLinks   InviteLink[]
+  registrations Registration[]
+  tickets       Ticket[]
+  scans         Scan[]
+  changes       EventChange[]
+  orders        Order[]
+
+  @@index([organizationId, status])
+  @@index([seriesId])
+  @@index([categoryId])
+}
+
+// The platform's list of standard ticket types. Organizers pick from it instead of typing names.
+// Selecting a type for an event creates a separate TicketType record, so an event can never change the catalogue.
+// A type an organizer suggests starts as PENDING: usable by that organization at once, shared with everyone after review.
+model TicketCategory {
+  id             String         @id @default(cuid())
+  slug           String         @unique
+  name           String
+  description    String?
+  group          String         @default("Other")
+  sortOrder      Int            @default(0)
+  active         Boolean        @default(true)
+  status         CategoryStatus @default(APPROVED)
+  organizationId String? // null = platform standard; set = suggested by that organization
+  createdAt      DateTime       @default(now())
+
+  organization Organization? @relation(fields: [organizationId], references: [id])
+  ticketTypes  TicketType[]
+
+  @@index([organizationId])
+}
+
+// OPEN = on sale. PAUSED = temporarily unavailable, can reopen. CLOSED = permanently closed to new sales.
+// Tickets already issued stay valid in every state.
+enum TicketSalesState {
+  OPEN
+  PAUSED
+  CLOSED
+}
+
+// What changed on a published event: old value, new value, when and who. Shown to the organizer team.
+model EventChange {
+  id             String   @id @default(cuid())
+  eventId        String
+  organizationId String
+  actorId        String? // the user who made the change
+  batchId        String // changes saved together share a batch (and one email to attendees)
+  field          String
+  oldValue       Json?
+  newValue       Json?
+  createdAt      DateTime @default(now())
+
+  event Event @relation(fields: [eventId], references: [id])
+
+  @@index([eventId, createdAt])
+}
+
+model TicketType {
+  id           String    @id @default(cuid())
+  eventId      String
+  categoryId   String? // the catalogue entry this ticket was created from (empty only on older tickets)
+  name         String // copied from the catalogue entry when the ticket is created
+  description  String? // what this ticket includes, shown to buyers
+  priceMinor   Int       @default(0) // 0 = free; currency comes from the event
+  quantity     Int // total allocation
+  sold         Int       @default(0) // confirmed tickets
+  reserved     Int       @default(0) // held by unpaid orders
+  salesOpenAt  DateTime?
+  salesCloseAt DateTime?
+  salesState   TicketSalesState @default(OPEN)
+  requiresApproval Boolean       @default(false) // the organizer approves each person before they can buy this ticket
+  maxPerOrder  Int? // organizer limit of this ticket in one order; empty = no organizer-defined limit
+
+  event    Event           @relation(fields: [eventId], references: [id])
+  category TicketCategory? @relation(fields: [categoryId], references: [id])
+
+  registrations Registration[]
+  tickets       Ticket[]
+  orderItems    OrderItem[]
+
+  @@unique([id, eventId])
+  @@unique([eventId, categoryId]) // lets other tables prove they point at a ticket type of the same event
+  @@index([eventId])
+}
+
+// ---------- Invitations ----------
+
+model InviteLink {
+  id            String    @id @default(cuid())
+  eventId       String
+  label         String // Artist fans, VIP guests, Press and media
+  code          String    @unique // random, unguessable
+  active        Boolean   @default(true)
+  maxUses       Int?
+  usedCount     Int       @default(0) // claimed atomically at registration, released on decline
+  expiresAt     DateTime?
+  forceApproval Boolean   @default(false)
+  createdAt     DateTime  @default(now())
+
+  event Event @relation(fields: [eventId], references: [id])
+
+  registrations Registration[]
+
+  @@index([eventId])
+}
+
+// ---------- Attendees (guest checkout, no password) ----------
+
+model Attendee {
+  id             String @id @default(cuid())
+  organizationId String
+  name           String
+  email          String?
+  phone          String?
+
+  createdAt DateTime @default(now())
+
+  // Consent for event suggestions (needed for the promotion engine, NDPA)
+  marketingConsent Boolean   @default(false)
+  consentAt        DateTime?
+  consentSource    String?
+  interestTags     String[]
+
+  organization  Organization   @relation(fields: [organizationId], references: [id])
+  registrations Registration[]
+  orders        Order[]        @relation("OrderBuyer")
+
+  @@unique([organizationId, email])
+  @@unique([organizationId, phone])
+  @@index([organizationId])
+}
+
+// ---------- Registration, orders, payments ----------
+
+// One registration per attendee per event. Declined stays declined; cancelled can be re-opened.
+model Registration {
+  id           String             @id @default(cuid())
+  eventId      String
+  attendeeId   String
+  ticketTypeId String
+  inviteLinkId String?
+  status       RegistrationStatus
+  quantity     Int                @default(1)
+  decidedBy    String? // member who approved or declined
+  decidedAt    DateTime?
+  retrievalHash     String?   @unique // SHA-256 of the secret in the ticket page link. The link itself is never stored.
+  retrievalIssuedAt DateTime?
+  createdAt    DateTime           @default(now())
+
+  event      Event       @relation(fields: [eventId], references: [id])
+  attendee   Attendee    @relation(fields: [attendeeId], references: [id])
+  ticketType TicketType  @relation(fields: [ticketTypeId, eventId], references: [id, eventId])
+  inviteLink InviteLink? @relation(fields: [inviteLinkId], references: [id])
+
+  orderId String? // the order that is buying (or bought) this person's ticket
+  order     Order?     @relation(fields: [orderId], references: [id])
+  orderItems OrderItem[]
+  tickets   Ticket[]
+
+  @@unique([id, eventId])
+  @@unique([eventId, attendeeId])
+  @@index([eventId, status])
+  @@index([attendeeId])
+}
+
+// One purchase: any number of tickets, from one or several categories, reserved together for exactly five
+// minutes and paid together. Each ticket goes to its own recipient. Free orders are completed at once.
+model Order {
+  id              String      @id @default(cuid())
+  eventId         String
+  organizationId  String
+  buyerAttendeeId String
+  buyerUserId     String? // set when bought from an attendee account (required for paid orders)
+  subtotalMinor   Int
+  feeMinor        Int         @default(0)
+  totalMinor      Int
+  currency        String
+  status          OrderStatus @default(RESERVED)
+  reservedAt      DateTime    @default(now())
+  expiresAt       DateTime // exactly reservedAt + 5 minutes, never extended (enforced in the database)
+  completedAt     DateTime?
+  releasedAt      DateTime?
+  createdAt       DateTime    @default(now())
+
+  event         Event          @relation(fields: [eventId], references: [id])
+  buyer         Attendee       @relation("OrderBuyer", fields: [buyerAttendeeId], references: [id])
+  items         OrderItem[]
+  registrations Registration[]
+  tickets       Ticket[]
+  payments      Payment[]
+
+  @@index([eventId, status])
+  @@index([status, expiresAt])
+  @@index([buyerAttendeeId])
+}
+
+// One ticket in an order, for one recipient
+model OrderItem {
+  id             String @id @default(cuid())
+  orderId        String
+  eventId        String
+  ticketTypeId   String
+  registrationId String // the recipient's registration
+  unitPriceMinor Int
+
+  order        Order        @relation(fields: [orderId], references: [id])
+  ticketType   TicketType   @relation(fields: [ticketTypeId], references: [id])
+  registration Registration @relation(fields: [registrationId], references: [id])
+
+  @@unique([orderId, registrationId])
+  @@index([orderId])
+  @@index([ticketTypeId])
+  @@index([registrationId])
+}
+
+enum LedgerKind {
+  EVENT_CREATED
+  CAPACITY_CHANGED
+  CATEGORY_CREATED
+  QUANTITY_CHANGED
+  RESERVED
+  EXPIRED
+  RELEASED
+  SOLD
+  ISSUED
+  ADMIN_CORRECTION
+}
+
+// The immutable history of every inventory change. The database refuses to update or delete rows.
+// The counters on TicketType (quantity, reserved, sold) and Event.capacity are reconciled against it.
+// It deliberately has no foreign keys, so history survives even if an unpublished draft is deleted.
+model InventoryLedger {
+  id            String     @id @default(cuid())
+  eventId       String
+  ticketTypeId  String?
+  orderId       String?
+  ticketId      String?
+  kind          LedgerKind
+  deltaCapacity Int        @default(0)
+  deltaQuantity Int        @default(0)
+  deltaReserved Int        @default(0)
+  deltaSold     Int        @default(0)
+  reason        String?
+  actorId       String?
+  createdAt     DateTime   @default(now())
+
+  @@index([eventId, createdAt])
+  @@index([ticketTypeId])
+  @@index([orderId])
+}
+
+enum FindingSeverity {
+  MEDIUM
+  HIGH
+  CRITICAL
+}
+
+enum FindingStatus {
+  OPEN
+  RESOLVED
+}
+
+// A discrepancy found by reconciliation. Never deleted: resolved findings stay for audit.
+model ReconciliationFinding {
+  id          String          @id @default(cuid())
+  eventId     String?
+  orderId     String?
+  code        String
+  severity    FindingSeverity
+  status      FindingStatus   @default(OPEN)
+  details     Json
+  fingerprint String
+  createdAt   DateTime        @default(now())
+  resolvedAt  DateTime?
+
+  @@index([fingerprint, status])
+  @@index([eventId, status])
+}
+
+model Payment {
+  id          String        @id @default(cuid())
+  orderId     String
+  provider    String // "paystack"
+  reference   String        @unique
+  amountMinor Int
+  status      PaymentStatus @default(INITIATED)
+  paidAt      DateTime?
+  createdAt   DateTime      @default(now())
+
+  order Order @relation(fields: [orderId], references: [id])
+
+  @@index([orderId])
+}
+
+// Every webhook is stored once. The unique key makes retries harmless.
+model WebhookEvent {
+  id              String    @id @default(cuid())
+  provider        String
+  providerEventId String
+  payload         Json
+  processedAt     DateTime?
+  receivedAt      DateTime  @default(now())
+
+  @@unique([provider, providerEventId])
+}
+
+// ---------- Tickets and check-in ----------
+
+model Ticket {
+  id             String       @id @default(cuid())
+  eventId        String
+  registrationId String
+  ticketTypeId   String
+  admissionHash     String       @unique // SHA-256 of the QR credential. The credential itself is never stored.
+  credentialVersion Int          @default(1) // bump to invalidate old QR codes (reissue, transfer)
+  displayCode    String       @unique
+  status         TicketStatus @default(VALID)
+  checkedInAt    DateTime?
+  createdAt      DateTime     @default(now())
+
+  event        Event        @relation(fields: [eventId], references: [id])
+  registration Registration @relation(fields: [registrationId, eventId], references: [id, eventId])
+  ticketType   TicketType   @relation(fields: [ticketTypeId, eventId], references: [id, eventId])
+  orderId      String?
+  order        Order?       @relation(fields: [orderId], references: [id])
+  scans        Scan[]
+
+  @@index([eventId, status])
+  @@index([registrationId])
+  @@index([orderId])
+}
+
+// Every scan attempt is logged, including rejected ones.
+model Scan {
+  id           String     @id @default(cuid())
+  eventId      String
+  ticketId     String?
+  memberId     String
+  result       ScanResult
+  deviceId     String?
+  clientScanId String     @unique
+  scannedAt    DateTime
+  syncedAt     DateTime   @default(now())
+  wasOffline   Boolean    @default(false)
+  requestHash  String // fingerprint of the request: binds clientScanId to its event, staff member and payload
+  timeAdjusted Boolean    @default(false) // the device clock was outside the allowed window and was clamped
+
+  event  Event   @relation(fields: [eventId], references: [id])
+  ticket Ticket? @relation(fields: [ticketId], references: [id])
+  member Member  @relation(fields: [memberId], references: [id])
+
+  @@index([eventId, scannedAt])
+  @@index([ticketId])
+}
+
+// ---------- Audit ----------
+
+model AuditLog {
+  id             String   @id @default(cuid())
+  organizationId String
+  actorId        String?
+  action         String
+  entityType     String
+  entityId       String
+  metadata       Json?
+  createdAt      DateTime @default(now())
+
+  organization Organization @relation(fields: [organizationId], references: [id])
+
+  @@index([organizationId, createdAt])
+  @@index([entityType, entityId])
+}
+
+// ---------- Enums ----------
+
+enum MemberRole {
+  OWNER
+  MANAGER
+  GATE_STAFF
+}
+
+enum CategoryStatus {
+  APPROVED
+  PENDING
+  REJECTED
+}
+
+enum MembershipStatus {
+  INVITED
+  ACTIVE
+  SUSPENDED
+  REVOKED
+}
+
+enum SeriesKind {
+  TOUR
+  MULTI_DAY
+  RECURRING
+  OTHER
+}
+
+enum EventStatus {
+  DRAFT
+  PUBLISHED
+  CANCELLED
+  COMPLETED
+}
+
+enum RegistrationMode {
+  OPEN
+  APPROVAL
+}
+
+enum RegistrationStatus {
+  PENDING_APPROVAL
+  APPROVED
+  AWAITING_PAYMENT
+  CONFIRMED
+  DECLINED
+  CANCELLED
+}
+
+enum OrderStatus {
+  RESERVED // stock held for five minutes
+  AWAITING_VERIFICATION // time ran out but a payment attempt exists: stock stays protected until payment is verified
+  PAID
+  EXPIRED // released: no payment succeeded
+  REFUNDED
+  EXCEPTION // a payment succeeded but the order cannot be completed; needs controlled review
+}
+
+enum PaymentStatus {
+  INITIATED
+  SUCCESS
+  FAILED
+}
+
+enum TicketStatus {
+  VALID
+  CHECKED_IN
+  VOID
+}
+
+enum ScanResult {
+  VALID
+  DUPLICATE
+  INVALID
+  WRONG_EVENT
+}
+
+enum FeeModel {
+  PER_TICKET
+  FLAT_PER_EVENT
+}
+
+enum FeePayer {
+  ATTENDEE
+  ORGANIZER
+}
+
+

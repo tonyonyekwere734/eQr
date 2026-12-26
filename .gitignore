@@ -1,0 +1,27 @@
+node_modules
+.next
+.env
+.env.test
+public/uploads
+.vercel/
+# Environment secrets
+.env
+.env.*
+!.env.example
+
+# Dependencies and build output
+node_modules/
+.next/
+.vercel/
+out/
+
+# TypeScript cache
+*.tsbuildinfo
+
+# Logs
+*.log
+npm-debug.log*
+
+# OS files
+.DS_Store
+Thumbs.db
