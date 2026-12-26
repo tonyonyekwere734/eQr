@@ -1,4 +1,4 @@
-// The gate scanner's brain. No React, no camera: just the rules for checking people in, working offline,
+﻿// The gate scanner's brain. No React, no camera: just the rules for checking people in, working offline,
 // remembering scans across restarts, and reconciling with the server. Tested without a browser.
 
 export type Verdict = "VALID" | "DUPLICATE" | "INVALID" | "WRONG_EVENT" | "REJECTED";
@@ -19,6 +19,16 @@ export type Attention = { clientScanId: string; name?: string; type?: string; wa
 export type ServerOutcome = {
   clientScanId: string; result: Verdict; reason?: string; name?: string; type?: string; code?: string;
   checkedInAt?: string; timeAdjusted?: boolean;
+};
+export type TicketReview = {
+  result: Verdict | "ERROR";
+  name?: string;
+  type?: string;
+  code?: string;
+  eventName?: string;
+  checkedInAt?: string;
+  message?: string;
+  source: "server" | "offline";
 };
 export type EventOpt = { id: string; name: string; city: string; startsAt: string; timezone?: string };
 
@@ -122,6 +132,108 @@ export class ScannerEngine {
     return (kind === "hash" ? this.byHash : this.byCode).get(value);
   }
 
+  async review(raw: string): Promise<TicketReview> {
+    const text = raw.trim();
+
+    if (!text || text.length > 200) {
+      return {
+        result: "ERROR",
+        message: "Invalid ticket input.",
+        source: "server",
+      };
+    }
+
+    const isCode = /^tkt-/i.test(text);
+    const kind = isCode ? "code" : "hash";
+
+    let value: string;
+
+    try {
+      value = isCode
+        ? text.toUpperCase()
+        : await this.d.sha256(text);
+    } catch {
+      return {
+        result: "ERROR",
+        message: "Ticket review requires a secure connection.",
+        source: "server",
+      };
+    }
+
+    if (this.online) {
+      try {
+        const res = await this.timedFetch("/api/scan/review", {
+          method: "POST",
+          headers: JSON_HEADERS,
+          body: JSON.stringify({
+            eventId: this.eventId,
+            kind,
+            value,
+          }),
+        });
+
+        if (res.status === 401) {
+          this.authLost = true;
+          this.changed();
+
+          return {
+            result: "ERROR",
+            message: "Your session has expired. Log in again.",
+            source: "server",
+          };
+        }
+
+        if (res.ok) {
+          const data = await res.json();
+
+          return {
+            ...data,
+            source: "server",
+          } as TicketReview;
+        }
+
+        return {
+          result: "ERROR",
+          message: "Unable to verify this ticket.",
+          source: "server",
+        };
+      } catch {
+        this.online = false;
+        this.changed();
+      }
+    }
+
+    const entry = this.find(kind, value);
+
+    if (!entry || entry.s === "X") {
+      return {
+        result: "INVALID",
+        message: "Ticket not found in the saved offline guest list.",
+        source: "offline",
+      };
+    }
+
+    if (entry.s === "C") {
+      return {
+        result: "DUPLICATE",
+        name: entry.n,
+        type: entry.y,
+        code: entry.c,
+        checkedInAt: entry.a,
+        message: "This ticket is already checked in.",
+        source: "offline",
+      };
+    }
+
+    return {
+      result: "VALID",
+      name: entry.n,
+      type: entry.y,
+      code: entry.c,
+      source: "offline",
+      message: "Verified against the saved offline guest list. Confirmation will be provisional until synchronization.",
+    };
+  }
   private async saveRoster() {
     await this.d.storage.set(this.rKey(), {
       entries: this.entries,
@@ -380,3 +492,4 @@ export async function loadEvents(d: { fetch: typeof fetch; storage: KV }): Promi
   const cached = await d.storage.get<{ userId: string; events: EventOpt[] }>("events:last");
   return cached ? { kind: "ok", ...cached, fromCache: true } : { kind: "empty-offline" };
 }
+
