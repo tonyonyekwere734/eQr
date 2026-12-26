@@ -1,4 +1,4 @@
-﻿"use client";
+"use client";
 
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
@@ -59,13 +59,13 @@ export default function Scanner() {
   return (
     <div className="scan">
       <div className="row">
-        <Link href="/dashboard" className="iconbtn link-btn-round" aria-label="Back to home">â†</Link>
+        <Link href="/dashboard" className="iconbtn link-btn-round" aria-label="Back to home">Back</Link>
         <b className="d">Scanner</b>
         <span className="step-count" />
       </div>
       <h1 className="d">Which event are you scanning?</h1>
 
-      {boot.s === "loading" && <p className="muted">Loadingâ€¦</p>}
+      {boot.s === "loading" && <p className="muted">Loading...</p>}
       {boot.s === "login" && (
         <div className="card empty">
           <h3>Log in to scan</h3>
@@ -88,8 +88,8 @@ export default function Scanner() {
       )}
       {events.map((e) => (
         <button key={e.id} type="button" className="card event-card pick" onClick={() => choose(e)}>
-          <b>{e.name}{e.id === lastId ? " Â· resume" : ""}</b>
-          <span className="muted small">{e.city} Â· {new Date(e.startsAt).toLocaleString("en-NG", { dateStyle: "medium", timeStyle: "short", timeZone: e.timezone ?? "Africa/Lagos" })}</span>
+          <b>{e.name}{e.id === lastId ? " | resume" : ""}</b>
+          <span className="muted small">{e.city} | {new Date(e.startsAt).toLocaleString("en-NG", { dateStyle: "medium", timeStyle: "short", timeZone: e.timezone ?? "Africa/Lagos" })}</span>
         </button>
       ))}
     </div>
@@ -97,14 +97,14 @@ export default function Scanner() {
 }
 
 function describe(s: Shown) {
-  const who = [s.name, s.type].filter(Boolean).join(" Â· ");
+  const who = [s.name, s.type].filter(Boolean).join(" | ");
   const caption =
     s.state === "pending" ? "Saved on this phone. Not confirmed by the server yet."
     : s.state === "changed" ? "The server disagreed after syncing. See below."
     : s.result === "ERROR" ? "" : "Confirmed by the server.";
   switch (s.result) {
-    case "VALID": return { cls: "res ok", title: "Valid Â· Let in", sub: who, caption };
-    case "DUPLICATE": return { cls: "res bad", title: "Already used", sub: `${who}${s.at ? ` Â· in at ${clock(s.at)}` : ""}`, caption };
+    case "VALID": return { cls: "res ok", title: "Valid | Let in", sub: who, caption };
+    case "DUPLICATE": return { cls: "res bad", title: "Already used", sub: `${who}${s.at ? ` | in at ${clock(s.at)}` : ""}`, caption };
     case "WRONG_EVENT": return { cls: "res bad", title: "Wrong event", sub: "This ticket is for a different event.", caption };
     case "INVALID": return { cls: "res bad", title: "Not valid", sub: s.message ?? "This code is not a ticket for this event.", caption };
     case "REJECTED": return { cls: "res warn", title: "Scan rejected", sub: s.message ?? "", caption: "" };
@@ -216,10 +216,10 @@ function Session({ event, userId, onExit }: { event: EventOpt; userId: string; o
   return (
     <div className="scan">
       <div className="row">
-        <button type="button" className="iconbtn" aria-label="Choose another event" onClick={onExit}>â†</button>
+        <button type="button" className="iconbtn" aria-label="Choose another event" onClick={onExit}>Back</button>
         <div className="scan-title"><b className="d">{event.name}</b><span className="muted small">{event.city}</span></div>
         <span className={engine.online ? "chip ok" : "chip warn"}>
-          {engine.online ? (engine.queue.length ? `Syncing ${engine.queue.length}` : "Online") : `Offline${engine.queue.length ? ` Â· ${engine.queue.length} to sync` : ""}`}
+          {engine.online ? (engine.queue.length ? `Syncing ${engine.queue.length}` : "Online") : `Offline${engine.queue.length ? ` | ${engine.queue.length} to sync` : ""}`}
         </span>
       </div>
 
@@ -276,7 +276,7 @@ function Session({ event, userId, onExit }: { event: EventOpt; userId: string; o
           <b>{engine.attention.length} {engine.attention.length === 1 ? "scan changed" : "scans changed"} after syncing</b>
           {engine.attention.map((a) => (
             <div key={a.clientScanId} className="small">
-              {a.name ?? "Unknown"}{a.type ? ` Â· ${a.type}` : ""}: this phone said {a.was.toLowerCase()}, the server says {a.now.toLowerCase()}{a.at ? ` (in at ${clock(a.at)})` : ""}.
+              {a.name ?? "Unknown"}{a.type ? ` | ${a.type}` : ""}: this phone said {a.was.toLowerCase()}, the server says {a.now.toLowerCase()}{a.at ? ` (in at ${clock(a.at)})` : ""}.
             </div>
           ))}
           <button type="button" className="btn ghost sm-btn" onClick={() => void engine.dismissAttention()}>Got it</button>
@@ -284,15 +284,15 @@ function Session({ event, userId, onExit }: { event: EventOpt; userId: string; o
       )}
 
       <div className="pair">
-        <div className="card sm"><span className="muted small">Checked in</span><b className="d count">{total ? `${engine.checkedIn} / ${total}` : "â€“"}</b></div>
+        <div className="card sm"><span className="muted small">Checked in</span><b className="d count">{total ? `${engine.checkedIn} / ${total}` : "-"}</b></div>
         <button type="button" className="btn ghost" onClick={() => void engine.refreshRoster()}>Refresh list</button>
       </div>
 
       <div className="card sm stack ready">
         <b>Ready for the gate?</b>
-        <div className="row small"><span className="muted">Guest list</span><b>{total ? `${total} tickets Â· ${clock(engine.rosterAt)}` : engine.rosterExpired ? "Expired" : "Not loaded"}</b></div>
+        <div className="row small"><span className="muted">Guest list</span><b>{total ? `${total} tickets | ${clock(engine.rosterAt)}` : engine.rosterExpired ? "Expired" : "Not loaded"}</b></div>
         <div className="row small"><span className="muted">Camera</span><b>{cam === "ready" ? "Working" : cam === "starting" ? "Starting" : cam === "blocked" ? "Blocked" : "Not available"}</b></div>
-        <div className="row small"><span className="muted">Sync</span><b>{engine.queue.length ? `${engine.queue.length} waiting` : engine.lastSyncAt ? `Up to date Â· ${clock(engine.lastSyncAt)}` : "Nothing to sync"}</b></div>
+        <div className="row small"><span className="muted">Sync</span><b>{engine.queue.length ? `${engine.queue.length} waiting` : engine.lastSyncAt ? `Up to date | ${clock(engine.lastSyncAt)}` : "Nothing to sync"}</b></div>
         <div className="row small"><span className="muted">Offline start</span><b>{swReady && total ? "Ready" : "Not ready"}</b></div>
       </div>
 
@@ -310,7 +310,7 @@ function Session({ event, userId, onExit }: { event: EventOpt; userId: string; o
         {total === 0 && query.trim().length >= 2 && <p className="muted small">The guest list is not loaded yet.</p>}
         {matches.map((m) => (
           <div key={m.h} className="card sm row">
-            <div><b>{m.n}</b><div className="muted small">{m.y} Â· {m.c}</div></div>
+            <div><b>{m.n}</b><div className="muted small">{m.y} | {m.c}</div></div>
             {m.s === "V"
               ? <button type="button" className="btn sm-btn" onClick={() => requestConfirmation(m.c)}>Review</button>
               : <span className={m.s === "C" ? "chip warn" : "chip bad"}>{m.s === "C" ? `In ${clock(m.a)}` : "Void"}</span>}
@@ -323,7 +323,7 @@ function Session({ event, userId, onExit }: { event: EventOpt; userId: string; o
           <span className="lbl">Recent scans</span>
           {engine.recent.map((r) => (
             <div key={r.id} className="row recent">
-              <span>{r.name ?? "Unknown code"}{r.type ? ` Â· ${r.type}` : ""}{r.state === "pending" ? " Â· pending sync" : r.state === "changed" ? " Â· changed" : ""}</span>
+              <span>{r.name ?? "Unknown code"}{r.type ? ` | ${r.type}` : ""}{r.state === "pending" ? " | pending sync" : r.state === "changed" ? " | changed" : ""}</span>
               <span className={r.result === "VALID" ? "ok-text" : "bad-text"}>
                 {r.result === "VALID" ? "Valid" : r.result === "DUPLICATE" ? "Already used" : r.result === "WRONG_EVENT" ? "Wrong event" : r.result === "ERROR" || r.result === "REJECTED" ? "Not checked" : "Not valid"}
               </span>
