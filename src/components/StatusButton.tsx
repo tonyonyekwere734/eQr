@@ -1,9 +1,8 @@
-"use client";
+﻿"use client";
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 
-// Publishing is the only status change an organizer can make; a published event cannot be unpublished.
 export default function StatusButton({ eventId }: { eventId: string }) {
   const router = useRouter();
   const [busy, setBusy] = useState(false);
@@ -12,20 +11,47 @@ export default function StatusButton({ eventId }: { eventId: string }) {
   async function publish() {
     setBusy(true);
     setError("");
-    const res = await fetch(`/api/events/${eventId}/status`, { method: "PATCH" });
-    if (res.ok) {
+
+    try {
+      const res = await fetch(`/api/events/${eventId}/status`, {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ status: "PUBLISHED" }),
+      });
+
+      const data = await res.json().catch(() => ({}));
+
+      if (!res.ok) {
+        setError(data.error ?? "Could not publish event.");
+        return;
+      }
+
       router.refresh();
+    } catch {
+      setError("Network error. Please try again.");
+    } finally {
       setBusy(false);
-      return;
     }
-    setError((await res.json().catch(() => ({}))).error ?? "Something went wrong.");
-    setBusy(false);
   }
 
   return (
     <>
-      <button type="button" className="btn" onClick={publish} disabled={busy}>{busy ? "One moment…" : "Publish event"}</button>
-      <p className="error" role="alert" aria-live="polite">{error}</p>
+      <button
+        type="button"
+        className="btn"
+        onClick={publish}
+        disabled={busy}
+      >
+        {busy ? "Publishing..." : "Publish event"}
+      </button>
+
+      {error && (
+        <p className="error" role="alert" aria-live="polite">
+          {error}
+        </p>
+      )}
     </>
   );
 }
